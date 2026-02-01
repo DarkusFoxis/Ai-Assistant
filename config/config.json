@@ -1,0 +1,11 @@
+{
+  "nvidiaApiKey": "Ваш Nvidia токен",
+  "telegramToken": "Ваш тг бот токен",
+  "model": "mistralai/mistral-large-3-675b-instruct-2512",
+  "enableVision": true,
+  "security": {
+    "allowedProcesses": ["chrome.exe", "firefox.exe", "notepad.exe", "VKApp.exe"],
+    "allowedCommands": ["ls", "pwd", "date"],
+    "requireConfirmation": true
+  }
+}

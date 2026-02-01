@@ -1,0 +1,14 @@
+{
+  "events": [
+    {
+      "id": "diary_entry_1769966077553",
+      "type": "diary_entry",
+      "content": "Это память. Что ты тут ищешь?",
+      "timestamp": "2026-02-01T17:14:37.553Z",
+      "metadata": {
+        "importance": "high",
+        "savedBy": "agent"
+      }
+    }
+  ]
+}
