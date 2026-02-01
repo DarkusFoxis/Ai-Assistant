@@ -6,18 +6,98 @@ import robot from 'robotjs';
 import pkg from 'keysender';
 import ps from 'ps-node';
 import os from 'os';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { Logger } from './logger.js';
 
 const execAsync = promisify(exec);
 const { Hardware, GlobalHotkey } = pkg;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export class SystemController {
   constructor(config = {}) {
-    this.allowedProcesses = config.allowedProcesses || ["VKApp.exe"]; // Whitelist процессов из конфига
+    this.allowedProcesses = config.allowedProcesses || ["VKApp.exe"];
+    this.appsDir = path.join(__dirname, '..', 'apps');
     Logger.log('init', 'SystemController initialized');
+
+    //Создаём папку apps если её нет.
+    if (!fs.existsSync(this.appsDir)) {
+      fs.mkdirSync(this.appsDir, { recursive: true });
+      Logger.log('init', 'Created apps directory');
+    }
   }
 
-  // Получить информацию о системе
+  //Получить список доступных ярлыков.
+  async listAvailableApps() {
+    try {
+      const files = fs.readdirSync(this.appsDir);
+      const shortcuts = files.filter(file => 
+        file.endsWith('.lnk') || file.endsWith('.url') || file.endsWith('.exe')
+      );
+
+      const apps = shortcuts.map(file => ({
+        name: path.parse(file).name,
+        filename: file,
+        path: path.join(this.appsDir, file),
+        extension: path.extname(file)
+      }));
+
+      Logger.action('list_apps', { count: apps.length });
+      return {
+        apps,
+        count: apps.length,
+        appsDir: this.appsDir
+      };
+    } catch (err) {
+      Logger.error('listAvailableApps', err);
+      throw err;
+    }
+  }
+
+  //Запустить приложение по имени или filename.
+  async launchApp(appName) {
+    try {
+      const availableApps = await this.listAvailableApps();
+      const app = availableApps.apps.find(a => 
+        a.name.toLowerCase() === appName.toLowerCase() || 
+        a.filename.toLowerCase() === appName.toLowerCase()
+      );
+      if (!app) {
+        const availableNames = availableApps.apps.map(a => a.name).join(', ');
+        throw new Error(
+          `App "${appName}" not found in apps folder. Available apps: ${availableNames || 'none'}`
+        );
+      }
+      const platform = os.platform();
+      let command;
+      if (platform === 'win32') {
+        //Windows: используем start для открытия ярлыков.
+        command = `start "" "${app.path}"`;
+      } else if (platform === 'darwin') {
+        //macOS (зачем оно?):
+        command = `open "${app.path}"`;
+      } else {
+        //Linux:
+        command = `xdg-open "${app.path}"`;
+      }
+
+      await execAsync(command);
+      Logger.action('launch_app', { app: app.name, path: app.path });
+      
+      return {
+        status: 'success',
+        message: `Successfully launched ${app.name}`,
+        app: app.name,
+        path: app.path
+      };
+    } catch (err) {
+      Logger.error('launchApp', err);
+      throw err;
+    }
+  }
+
+  //Получить информацию о системе.
   async getSystemInfo() {
     try {
       const info = {
@@ -36,7 +116,7 @@ export class SystemController {
     }
   }
 
-  // 1. Управление процессами
+  //1 - Управление процессами.
   async listProcesses() {
     return new Promise((resolve, reject) => {
       ps.lookup({}, (err, resultList) => {
@@ -71,7 +151,6 @@ export class SystemController {
         }
 
         const lines = stdout.split('\r\n').filter(line => line.trim() !== '');
-        // Если процесс не найден - это не ошибка, просто возвращаем инфо
         if (lines.length === 0 || lines[0].includes('INFO: No tasks')) {
           Logger.action('kill_process_not_found', { process: processName });
           return resolve(`Process ${processName} is not running (already terminated or never started)`);
@@ -94,7 +173,6 @@ export class SystemController {
 
         let killed = 0;
         let errors = [];
-
         pids.forEach(pid => {
           exec(`taskkill /PID ${pid} /F`, (killErr) => {
             if (killErr) {
@@ -118,7 +196,7 @@ export class SystemController {
     });
   }
 
-  // 2. Скриншоты для vision
+  //2 - Скриншоты для vision.
   async takeScreenshot() {
     try {
       const imgBuffer = await screenshot({ format: 'jpg', quality: 0.7 });
@@ -130,7 +208,7 @@ export class SystemController {
     }
   }
 
-  // 3. Управление мышью и клавиатурой
+  //3 - Управление мышью и клавиатурой.
   async moveMouse(x, y) {
     robot.moveMouse(x, y);
     Logger.action('move_mouse', { x, y });
@@ -168,12 +246,11 @@ export class SystemController {
     return { message: `Pressed: ${modifier ? modifier + '+' : ''}${key}` };
   }
 
-  // 4. Управление браузером - открытие в браузере по умолчанию
+  //4 - Управление браузером.
   async openBrowser(url) {
     try {
       let command;
       const platform = os.platform();
-
       if (platform === 'win32') {
         command = `start ${url}`;
       } else if (platform === 'darwin') {
@@ -198,7 +275,6 @@ export class SystemController {
       }
 
       const { page } = this.browserInstance;
-
       switch(action) {
         case 'click':
           await page.click(params.selector);
@@ -213,7 +289,6 @@ export class SystemController {
         default:
           throw new Error(`Unknown action: ${action}`);
       }
-
       Logger.action('browser_execute', { action, selector: params.selector });
       return { message: `Executed ${action}` };
     } catch (err) {
@@ -222,12 +297,10 @@ export class SystemController {
     }
   }
 
-  // 5. Выполнение команд (с ограничениями)
+  //5 - Выполнение команд.
   async executeCommand(command) {
-    // Белый список команд для безопасности
     const allowedCommands = ['ls', 'pwd', 'date', 'whoami'];
     const baseCommand = command.split(' ')[0];
-
     if (!allowedCommands.includes(baseCommand)) {
       throw new Error(`Command ${baseCommand} not allowed`);
     }
